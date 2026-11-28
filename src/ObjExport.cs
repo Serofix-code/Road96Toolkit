@@ -92,11 +92,32 @@ namespace Road96Toolkit
                     if (r.TryCast<MeshRenderer>() == null && r.TryCast<SkinnedMeshRenderer>() == null) continue;
                     if (!InLevel(r.gameObject)) continue;
                     if (lower.Contains(r.Pointer)) continue;
+                    if (Helper(r)) continue;
                     if (!want(r)) continue;
                     list.Add(r);
                 }
             });
             return list.OrderBy(r => { try { return r.bounds.size.sqrMagnitude; } catch { return 0f; } }).ToList();
+        }
+
+        // flat far away stand ins (impostors) and the green collision shapes, not part of how the level looks
+        static bool Helper(Renderer r)
+        {
+            var n = r.name.ToLowerInvariant();
+            if (n.Contains("impostor") || n.Contains("collider") || n.Contains("occluder")) return true;
+            try
+            {
+                var ms = r.sharedMaterials;
+                if (ms == null || ms.Length == 0) return false;
+                foreach (var m in ms)
+                {
+                    if (m == null) continue;
+                    var mn = m.name.ToLowerInvariant();
+                    if (!mn.Contains("collider") && !mn.Contains("green_alpha") && !mn.Contains("invisible")) return false;
+                }
+                return true;
+            }
+            catch { return false; }
         }
 
         // renderers that are only the far, rougher versions of something
@@ -525,19 +546,19 @@ namespace Road96Toolkit
         static void AddTrees(Terrain t, Job job, Vector3 center, float radius)
         {
             var td = t.terrainData;
-            var protos = td.treePrototypes;
+            var protos = TreePrefabs(td);
             var inst = td.treeInstances;
-            if (protos == null || inst == null || inst.Length == 0) return;
+            if (protos.Count == 0 || inst == null || inst.Length == 0) return;
             var size = td.size;
             var tpos = t.transform.position;
             bool all = float.IsInfinity(radius);
             // per tree model: its meshes, materials and where they sit inside the model
-            var models = new List<(DiskMeshes.Data g, Material[] mats, Matrix4x4 rel, string name)>[protos.Length];
-            for (int p = 0; p < protos.Length; p++)
+            var models = new List<(DiskMeshes.Data g, Material[] mats, Matrix4x4 rel, string name)>[protos.Count];
+            for (int p = 0; p < protos.Count; p++)
             {
                 var list = new List<(DiskMeshes.Data, Material[], Matrix4x4, string)>();
                 models[p] = list;
-                var prefab = protos[p]?.prefab;
+                var prefab = protos[p];
                 if (prefab == null) continue;
                 var lower = LowerLods(prefab.GetComponentsInChildren<LODGroup>(true));
                 var root = prefab.transform.worldToLocalMatrix;
@@ -564,6 +585,32 @@ namespace Road96Toolkit
                 if (models[ti.prototypeIndex].Count > 0) made++;
             }
             job.Trees += made;
+        }
+
+        // the tree models of a terrain, read through il2cpp directly because the game's wrapper for them does not load
+        static unsafe List<GameObject> TreePrefabs(TerrainData td)
+        {
+            var res = new List<GameObject>();
+            var klass = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass("UnityEngine.TerrainModule.dll", "UnityEngine", "TerrainData");
+            var pklass = Il2CppInterop.Runtime.IL2CPP.GetIl2CppClass("UnityEngine.TerrainModule.dll", "UnityEngine", "TreePrototype");
+            if (klass == IntPtr.Zero || pklass == IntPtr.Zero) return res;
+            var get = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_method_from_name(klass, "get_treePrototypes", 0);
+            var field = Il2CppInterop.Runtime.IL2CPP.il2cpp_class_get_field_from_name(pklass, "m_Prefab");
+            if (get == IntPtr.Zero || field == IntPtr.Zero) return res;
+            uint off = Il2CppInterop.Runtime.IL2CPP.il2cpp_field_get_offset(field);
+            IntPtr exc = IntPtr.Zero;
+            var arr = Il2CppInterop.Runtime.IL2CPP.il2cpp_runtime_invoke(get, td.Pointer, (void**)0, ref exc);
+            if (exc != IntPtr.Zero || arr == IntPtr.Zero) return res;
+            long n = (long)Il2CppInterop.Runtime.IL2CPP.il2cpp_array_length(arr);
+            var data = (IntPtr*)((byte*)arr + 4 * IntPtr.Size);
+            for (long i = 0; i < n; i++)
+            {
+                var o = data[i];
+                if (o == IntPtr.Zero || Il2CppInterop.Runtime.IL2CPP.il2cpp_object_get_class(o) != pklass) { res.Add(null); continue; }
+                var go = *(IntPtr*)((byte*)o + off);
+                res.Add(go == IntPtr.Zero ? null : new GameObject(go));
+            }
+            return res;
         }
 
         static string F(float v) => v.ToString("0.######", Inv);
@@ -659,12 +706,23 @@ namespace Road96Toolkit
         {
             mtl.AppendLine("newmtl " + mn);
             var c = Color.white;
-            foreach (var k in Colors) if (mat.HasProperty(k)) { c = mat.GetColor(k); break; }
+            bool found = false;
+            foreach (var k in Colors) if (mat.HasProperty(k)) { c = mat.GetColor(k); found = true; break; }
+            Texture other = null;
+            if (!found) ShaderLook(mat, ref c, ref other);
+            var lower = mat.name.ToLowerInvariant();
+            if (lower.Contains("water") || lower.Contains("river") || lower.Contains("lake"))
+            {
+                mtl.AppendLine("Ns 900");
+                mtl.AppendLine("Ks 0.5 0.5 0.5");
+                if (!found && c.r > 0.9f && c.g > 0.9f && c.b > 0.9f) c = new Color(0.05f, 0.2f, 0.25f);
+            }
             mtl.AppendLine($"Kd {F(c.r)} {F(c.g)} {F(c.b)}");
             if (c.a < 0.999f) mtl.AppendLine("d " + F(c.a));
             Texture tex = null;
             foreach (var k in ColorMaps)
                 if (mat.HasProperty(k)) { tex = mat.GetTexture(k); if (tex != null) break; }
+            if (tex == null) tex = other;
             if (tex == null) { mtl.AppendLine(); return 0; }
             var file = Clean(tex.name) + ".png";
             var path = Path.Combine(dir, file);
@@ -677,6 +735,41 @@ namespace Road96Toolkit
             mtl.AppendLine("map_Kd " + file);
             mtl.AppendLine();
             return 1;
+        }
+
+        // a shader the toolkit does not know: take the colour that best sounds like the surface colour
+        // (water has a deep and a shallow colour) and the first picture that is not a normal or mask map
+        static void ShaderLook(Material mat, ref Color c, ref Texture tex)
+        {
+            try
+            {
+                var sh = mat.shader;
+                if (sh == null) return;
+                int n = sh.GetPropertyCount();
+                int best = -1;
+                for (int i = 0; i < n; i++)
+                {
+                    var name = sh.GetPropertyName(i);
+                    var lname = name.ToLowerInvariant();
+                    var type = sh.GetPropertyType(i);
+                    if (type == UnityEngine.Rendering.ShaderPropertyType.Color)
+                    {
+                        if (lname.Contains("emiss") || lname.Contains("spec") || lname.Contains("foam") || lname.Contains("fresnel")) continue;
+                        int score = lname.Contains("deep") ? 5 : lname.Contains("water") ? 4 : lname.Contains("shallow") ? 3
+                            : lname.Contains("albedo") || lname.Contains("main") || lname.Contains("base") ? 2
+                            : lname.Contains("color") || lname.Contains("colour") || lname.Contains("tint") ? 1 : 0;
+                        if (score > best) { best = score; c = mat.GetColor(name); }
+                    }
+                    else if (type == UnityEngine.Rendering.ShaderPropertyType.Texture && tex == null)
+                    {
+                        if (lname.Contains("normal") || lname.Contains("bump") || lname.Contains("mask") || lname.Contains("noise")
+                            || lname.Contains("flow") || lname.Contains("height") || lname.Contains("detail")) continue;
+                        try { var t = mat.GetTexture(name); if (t != null && t.TryCast<Texture2D>() != null) tex = t; } catch { }
+                    }
+                }
+                c.a = 1f;
+            }
+            catch { }
         }
 
         // any texture to PNG bytes, by drawing it into a texture we can read
