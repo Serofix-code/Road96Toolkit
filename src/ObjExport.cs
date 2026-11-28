@@ -65,6 +65,38 @@ namespace Road96Toolkit
             Run($"area {TravelTab.SceneName} {(int)radius}m {DateTime.Now:HHmmss}", Matrix4x4.Translate(-center), list);
         }
 
+        // every visible model in every loaded part of the level, in world positions so several saves line up.
+        // It is started a couple of frames later so the "saving" message shows before the game stops for it
+        static int _levelIn;
+        public static bool LevelPending => _levelIn > 0;
+
+        public static void ExportLevel()
+        {
+            if (_levelIn > 0) return;
+            _levelIn = 3;
+            ToolkitBehaviour.Toast("Saving the whole level as OBJ, the game stops for a few seconds...");
+        }
+
+        public static void Tick()
+        {
+            if (_levelIn <= 0 || --_levelIn > 0) return;
+            var list = new List<Renderer>();
+            Game.Try("Find level", () =>
+            {
+                foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+                {
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                    if (r.TryCast<MeshRenderer>() == null && r.TryCast<SkinnedMeshRenderer>() == null) continue;
+                    var sc = r.gameObject.scene;
+                    if (!sc.IsValid() || sc.name == "DontDestroyOnLoad") continue;   // the camera, menus and the toolkit itself
+                    list.Add(r);
+                }
+            });
+            var t = DateTime.Now;
+            Run($"level {TravelTab.SceneName} {t:HHmmss}", Matrix4x4.identity, list);
+            Plugin.Log.LogInfo($"Whole level export took {(DateTime.Now - t).TotalSeconds:0.0} s for {list.Count} renderers");
+        }
+
         // a mesh asset on its own
         public static bool ExportMesh(Mesh mesh, IList<Material> mats, bool quiet = false)
         {

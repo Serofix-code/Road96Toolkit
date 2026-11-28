@@ -629,6 +629,7 @@ namespace Road96Toolkit
             x += 10;
             if (GUI.Button(Next(170), $"Save {AreaSizes[_area]:0} m around as OBJ")) ObjExport.ExportArea(Freecam.Position, AreaSizes[_area]);
             if (GUI.Button(Next(30), "+")) _area = (_area + 1) % AreaSizes.Length;
+            if (GUI.Button(Next(150), ObjExport.LevelPending ? "Saving level..." : "Whole level as OBJ")) ObjExport.ExportLevel();
 
             var close = new Rect(area.xMax - 66, y, 60, h);
             if (GUI.Button(close, "Close")) Disable();
